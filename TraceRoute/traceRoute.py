@@ -1,28 +1,50 @@
 from socket import *
 import os
+import sys
 import struct
 import time
 import select
+import binascii
 
 ICMP_ECHO_REQUEST = 8
-MAX_HOPS = 5
+ICMP_ECHO_REPLY = 0
+ICMP_DEST_UNREACHABLE = 3
+ICMP_TIME_EXCEEDED = 11
+MAX_HOPS = 25
 TIMEOUT = 2.0
 TRIES = 2
 
-def checksum(data):
+DEST_UNREACHABLE_CODES = {
+    0: "Rede de destino inalcançável",
+    1: "Host de destino inalcançável",
+    2: "Protocolo de destino inalcançável",
+    3: "Porta de destino inalcançável",
+    4: "Fragmentação necessária, mas o bit DF está ligado",
+    5: "Falha na rota de origem",
+    6: "Rede de destino desconhecida",
+    7: "Host de destino desconhecido",
+    8: "Host de origem isolado",
+    9: "Comunicação com a rede de destino proibida administrativamente",
+    10: "Comunicação com o host de destino proibida administrativamente",
+    11: "Rede inalcançável para o tipo de serviço",
+    12: "Host inalcançável para o tipo de serviço",
+    13: "Comunicação proibida administrativamente (filtro)",
+}
+
+def checksum(string):
     csum = 0
-    count_to = (len(data) // 2) * 2
+    countTo = (len(string) // 2) * 2
     count = 0
 
-    while count < count_to:
-        this_val = (data[count + 1]) * 256 + (data[count])
-        csum += this_val
-        csum &= 0xffffffff
-        count += 2
+    while count < countTo:
+        thisVal = string[count + 1] * 256 + string[count]
+        csum = csum + thisVal
+        csum = csum & 0xffffffff
+        count = count + 2
 
-    if count_to < len(data):
-        csum += (data[len(data) - 1])
-        csum &= 0xffffffff
+    if countTo < len(string):
+        csum = csum + string[len(string) - 1]
+        csum = csum & 0xffffffff
 
     csum = (csum >> 16) + (csum & 0xffff)
     csum = csum + (csum >> 16)
@@ -31,81 +53,141 @@ def checksum(data):
     answer = answer >> 8 | (answer << 8 & 0xff00)
     return answer
 
-def build_packet():
-    my_checksum = 0
-    ID = os.getpid() & 0xFFFF
 
-    header = struct.pack("bbHHh", ICMP_ECHO_REQUEST, 0, my_checksum, ID, 1)
+def build_packet(ID, seq):
+    myChecksum = 0
+    header = struct.pack("bbHHh", ICMP_ECHO_REQUEST, 0, myChecksum, ID, seq)
     data = struct.pack("d", time.time())
 
-    my_checksum = checksum(header + data)
-    header = struct.pack("bbHHh", ICMP_ECHO_REQUEST, 0, htons(my_checksum), ID, 1)
+    myChecksum = checksum(header + data)
+
+    if sys.platform == 'darwin':
+        myChecksum = htons(myChecksum) & 0xffff
+    else:
+        myChecksum = htons(myChecksum)
+
+    header = struct.pack("bbHHh", ICMP_ECHO_REQUEST, 0, myChecksum, ID, seq)
     packet = header + data
     return packet
 
-def get_route(hostname):
+
+def receive_packet(mySocket, ID, seq):
+    timeLeft = TIMEOUT
+
+    while True:
+        startedSelect = time.time()
+        whatReady = select.select([mySocket], [], [], timeLeft)
+        howLongInSelect = (time.time() - startedSelect)
+        if whatReady[0] == []:
+            raise timeout("Request timed out.")
+
+        recvPacket, addr = mySocket.recvfrom(1024)
+        timeReceived = time.time()
+
+        ipHeaderLen = (recvPacket[0] & 0x0F) * 4
+        icmpHeader = recvPacket[ipHeaderLen:ipHeaderLen + 8]
+        if len(icmpHeader) == 8:
+            types, code, _, packetID, sequence = struct.unpack("bbHHh", icmpHeader)
+
+            if types == ICMP_ECHO_REPLY and packetID == ID and sequence == seq:
+                return recvPacket, addr, timeReceived
+
+            if types in (ICMP_TIME_EXCEEDED, ICMP_DEST_UNREACHABLE):
+                origIPStart = ipHeaderLen + 8
+                if len(recvPacket) > origIPStart:
+                    origIPLen = (recvPacket[origIPStart] & 0x0F) * 4
+                    origICMP = recvPacket[origIPStart + origIPLen:origIPStart + origIPLen + 8]
+                    if len(origICMP) == 8:
+                        _, _, _, origID, origSeq = struct.unpack("bbHHh", origICMP)
+                        if origID == ID and origSeq == seq:
+                            return recvPacket, addr, timeReceived
+
+        timeLeft = timeLeft - howLongInSelect
+        if timeLeft <= 0:
+            raise timeout("Request timed out.")
+
+
+def host_name(ip):
     try:
-        dest_addr = gethostbyname(hostname)
-    except gaierror as e:
-        print(f"Erro ao resolver o hostname: {e}")
-        return
+        name = gethostbyaddr(ip)[0]
+    except (herror, gaierror):
+        return ip
+    return f"{name} [{ip}]"
 
-    print(f"Rastreando rota para {hostname} ({dest_addr})")
 
+def print_hop(ttl, rtt, ip):
+    print(f"{ttl:>3}   {rtt * 1000:>4.0f} ms   {host_name(ip)}")
+
+
+def get_route(hostname):
+    destAddr = gethostbyname(hostname)
+    myID = os.getpid() & 0xFFFF
+    print(f"Traceroute para {hostname} [{destAddr}], no máximo {MAX_HOPS} saltos:")
+    print("")
+
+    seq = 0
     for ttl in range(1, MAX_HOPS + 1):
         for tries in range(TRIES):
+            seq += 1
+            icmp = getprotobyname("icmp")
+            mySocket = socket(AF_INET, SOCK_RAW, icmp)
+            mySocket.setsockopt(IPPROTO_IP, IP_TTL, struct.pack('I', ttl))
+            mySocket.settimeout(TIMEOUT)
+
             try:
-                # Cria um socket ICMP com privilégios de root (pode exigir sudo)
-                with socket(AF_INET, SOCK_RAW, IPPROTO_ICMP) as my_socket:
-                    my_socket.setsockopt(IPPROTO_IP, IP_TTL, struct.pack('I', ttl))
-                    my_socket.settimeout(TIMEOUT)
+                d = build_packet(myID, seq)
+                mySocket.sendto(d, (destAddr, 0))
+                t = time.time()
+                recvPacket, addr, timeReceived = receive_packet(mySocket, myID, seq)
 
-                    # Constrói e envia o pacote
-                    packet = build_packet()
-                    my_socket.sendto(packet, (hostname, 0))
-                    send_time = time.time()
-
-                    # Espera por uma resposta
-                    what_ready = select.select([my_socket], [], [], TIMEOUT)
-                    if what_ready[0] == []:  # Nenhuma resposta
-                        print(f"{ttl}    *        *        *    Request timed out.")
-                        continue
-
-                    # Recebe o pacote e processa o tempo
-                    recv_packet, addr = my_socket.recvfrom(1024)
-                    recv_time = time.time()
-
-                    icmp_header = recv_packet[20:28]
-                    types, code, checksum, packet_id, sequence = struct.unpack("bbHHh", icmp_header)
-
-                    if packet_id == os.getpid() & 0xFFFF:
-                        try:
-                            host = gethostbyaddr(addr[0])[0]
-                        except herror:
-                            host = addr[0]
-
-                        rtt = (recv_time - send_time) * 1000
-                        if types == 11:
-                            print(f"  {ttl}    rtt={rtt:.0f} ms    {addr[0]} ({host})")
-                        elif types == 3:
-                            print(f"  {ttl}    rtt={rtt:.0f} ms    {addr[0]} ({host})")
-                        elif types == 0:
-                            print(f"  {ttl}    rtt={rtt:.0f} ms    {addr[0]} ({host})")
-                            return
             except timeout:
-                print(f"{ttl}    *        *        *    Request timed out.")
-            except error as e:
-                print(f"Erro ao enviar/receber pacote ICMP: {e}")
-                return
+                continue
 
-# América do Norte
-get_route("8.8.8.8")
+            else:
+                ipHeaderLen = (recvPacket[0] & 0x0F) * 4
+                types, code = struct.unpack("bb", recvPacket[ipHeaderLen:ipHeaderLen + 2])
 
-# Europa
-get_route("80.67.169.40")
+                if types == ICMP_TIME_EXCEEDED:
+                    print_hop(ttl, timeReceived - t, addr[0])
 
-# Ásia
-get_route("202.14.67.4")
+                elif types == ICMP_DEST_UNREACHABLE:
+                    print_hop(ttl, timeReceived - t, addr[0])
+                    texto = DEST_UNREACHABLE_CODES.get(code, "Destino inalcançável")
+                    print(f"\n{texto} (tipo 3, código {code}).")
+                    return
 
-# Oceania
-get_route("139.130.4.5")
+                elif types == ICMP_ECHO_REPLY:
+                    bytesInDouble = struct.calcsize("d")
+                    timeSent = struct.unpack("d", recvPacket[ipHeaderLen + 8:ipHeaderLen + 8 + bytesInDouble])[0]
+                    print_hop(ttl, timeReceived - timeSent, addr[0])
+                    print("\nDestino alcançado.")
+                    return
+
+                break
+
+            finally:
+                mySocket.close()
+
+        else:
+            print(f"{ttl:>3}      *      Request timed out.")
+
+    print(f"\nDestino não alcançado em {MAX_HOPS} saltos.")
+
+
+if __name__ == "__main__":
+    hosts = [
+        ("www.caida.org", "América do Norte (San Diego, EUA)"),
+        ("www.uni-heidelberg.de", "Europa (Heidelberg, Alemanha)"),
+        ("www.anu.edu.au", "Oceania (Canberra, Austrália)"),
+        ("www.tsinghua.edu.cn", "Ásia (Pequim, China)"),
+    ]
+
+    for host, continente in hosts:
+        print(f"===== {continente} =====")
+        try:
+            get_route(host)
+        except gaierror:
+            print(f"Não foi possível resolver o nome do host '{host}'.")
+        except PermissionError:
+            print("Erro: raw sockets exigem privilégios de administrador (sudo no Linux/macOS).")
+        print()

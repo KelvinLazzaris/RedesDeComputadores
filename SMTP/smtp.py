@@ -1,143 +1,126 @@
-import ssl
 from socket import *
+from getpass import getpass
+from pathlib import Path
+import ssl
 import base64
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.mime.base import MIMEBase
-from email import encoders
 
-def criar_socket():
-    try:
-        # Configuração do servidor de e-mail
-        mailserver = ('smtp.gmail.com', 587)
-        clientSocket = socket(AF_INET, SOCK_STREAM)
-        clientSocket.connect(mailserver)
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (Conexão): {resposta}")
-        if resposta[:3] != '220':
-            raise Exception("Erro ao conectar ao servidor SMTP.")
-        return clientSocket
-    except Exception as e:
-        raise Exception(f"Erro ao criar o socket: {e}")
+msg = "\r\n Eu amo redes de computadores!"
+endmsg = "\r\n.\r\n"
 
-def iniciar_tls(clientSocket):
-    try:
-        # Iniciar TLS
-        clientSocket.send('STARTTLS\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (STARTTLS): {resposta}")
-        if resposta[:3] != '220':
-            raise Exception("Erro ao iniciar STARTTLS.")
-        context = ssl.create_default_context()
-        return context.wrap_socket(clientSocket, server_hostname='smtp.gmail.com')
-    except Exception as e:
-        raise Exception(f"Erro ao iniciar TLS: {e}")
+mailserver = ('smtp.gmail.com', 587)
+remetente = input('Seu Gmail: ').strip()
+senha = getpass('Senha de app: ').replace(' ', '')
+destinatario = 'teste@gmail.com'
 
-def autenticar(clientSocket, remetente, senha):
-    try:
-        # Enviar AUTH LOGIN
-        clientSocket.send('AUTH LOGIN\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (AUTH LOGIN): {resposta}")
-        if resposta[:3] != '334':
-            raise Exception("Erro no comando AUTH LOGIN.")
+imagem = Path(__file__).parent / 'imagem.png'
+imagemBase64 = base64.encodebytes(imagem.read_bytes()).decode().replace('\n', '\r\n')
 
-        # Enviar nome de usuário
-        clientSocket.send(base64.b64encode(remetente.encode()) + b'\r\n')
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (Usuário): {resposta}")
-        if resposta[:3] != '334':
-            raise Exception("Erro ao enviar nome de usuário.")
+clientSocket = socket(AF_INET, SOCK_STREAM)
+clientSocket.connect(mailserver)
 
-        # Enviar senha
-        clientSocket.send(base64.b64encode(senha.encode()) + b'\r\n')
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (Senha): {resposta}")
-        if resposta[:3] != '235':
-            raise Exception("Erro ao autenticar usuário.")
-    except Exception as e:
-        raise Exception(f"Erro ao autenticar: {e}")
+recv = clientSocket.recv(1024).decode()
+print(recv)
+if recv[:3] != '220':
+    print('220 resposta não recebida do servidor.')
 
-def enviar_email(clientSocket, remetente, destinatario, msg):
-    try:
-        # MAIL FROM
-        clientSocket.send(f'MAIL FROM:<{remetente}>\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (MAIL FROM): {resposta}")
-        if resposta[:3] != '250':
-            raise Exception("Erro no comando MAIL FROM.")
+ehloCommand = 'EHLO Luan\r\n'
+clientSocket.send(ehloCommand.encode())
+recv1 = clientSocket.recv(1024).decode()
+print(recv1)
+if recv1[:3] != '250':
+    print('250 resposta não recebida do servidor.')
 
-        # RCPT TO
-        clientSocket.send(f'RCPT TO:<{destinatario}>\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (RCPT TO): {resposta}")
-        if resposta[:3] != '250':
-            raise Exception("Erro no comando RCPT TO.")
+tlsCommand = 'STARTTLS\r\n'
+clientSocket.send(tlsCommand.encode())
+recvTls = clientSocket.recv(1024).decode()
+print(recvTls)
+if recvTls[:3] != '220':
+    print('220 resposta não recebida do servidor.')
 
-        # DATA
-        clientSocket.send('DATA\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (DATA): {resposta}")
-        if resposta[:3] != '354':
-            raise Exception("Erro no comando DATA.")
+contexto = ssl.create_default_context()
+clientSocket = contexto.wrap_socket(clientSocket, server_hostname=mailserver[0])
 
-        # Enviar mensagem
-        clientSocket.send(msg.encode())
-        clientSocket.send('\r\n.\r\n'.encode())
-        resposta = clientSocket.recv(1024).decode()
-        print(f"Resposta do servidor (Envio da mensagem): {resposta}")
-        if resposta[:3] != '250':
-            raise Exception("Erro ao enviar a mensagem.")
-    except Exception as e:
-        raise Exception(f"Erro ao enviar e-mail: {e}")
+clientSocket.send(ehloCommand.encode())
+recvEhlo = clientSocket.recv(1024).decode()
+print(recvEhlo)
+if recvEhlo[:3] != '250':
+    print('250 resposta não recebida do servidor.')
 
-def construir_mensagem(remetente, destinatario, assunto, mensagem, arquivo_anexo):
-    # Criar mensagem no formato MIME
-    msgMIME = MIMEMultipart()
-    msgMIME['From'] = remetente
-    msgMIME['To'] = destinatario
-    msgMIME['Subject'] = assunto
+authCommand = 'AUTH LOGIN\r\n'
+clientSocket.send(authCommand.encode())
+recvAuth = clientSocket.recv(1024).decode()
+print(recvAuth)
+if recvAuth[:3] != '334':
+    print('334 resposta não recebida do servidor.')
 
-    # Adicionar o corpo do e-mail
-    msgMIME.attach(MIMEText(mensagem, 'plain'))
+usuarioBase64 = base64.b64encode(remetente.encode()) + b'\r\n'
+clientSocket.send(usuarioBase64)
+recvUsuario = clientSocket.recv(1024).decode()
+print(recvUsuario)
+if recvUsuario[:3] != '334':
+    print('334 resposta não recebida do servidor.')
 
-    # Adicionar anexo, se existir
-    if arquivo_anexo:
-        try:
-            with open(arquivo_anexo, 'rb') as attachment:
-                mime_base = MIMEBase('application', 'octet-stream')
-                mime_base.set_payload(attachment.read())
-            encoders.encode_base64(mime_base)
-            mime_base.add_header('Content-Disposition', f'attachment; filename={arquivo_anexo}')
-            msgMIME.attach(mime_base)
-        except FileNotFoundError:
-            print(f"Arquivo {arquivo_anexo} não encontrado. Continuando sem anexo.")
+senhaBase64 = base64.b64encode(senha.encode()) + b'\r\n'
+clientSocket.send(senhaBase64)
+recvSenha = clientSocket.recv(1024).decode()
+print(recvSenha)
+if recvSenha[:3] != '235':
+    print('235 resposta não recebida do servidor.')
 
-    return msgMIME.as_string()
+mailFromCommand = f'MAIL FROM:<{remetente}>\r\n'
+clientSocket.send(mailFromCommand.encode())
+recv2 = clientSocket.recv(1024).decode()
+print(recv2)
+if recv2[:3] != '250':
+    print('250 resposta não recebida do servidor.')
 
-def main():
-    remetente = "exemploremetente@gmail.com"
-    senha = "Senha_de_aplicativo"  # Senha de aplicativo gerada
-    destinatario = "exemplodestinatario@gmail.com"
-    assunto = "Assunto desejado"
-    mensagem = "Mensagem desejada"
-    arquivo_anexo = r"caminho\do\anexo" # Ficará vazio se não houver anexo
+rcptToCommand = f'RCPT TO:<{destinatario}>\r\n'
+clientSocket.send(rcptToCommand.encode())
+recv3 = clientSocket.recv(1024).decode()
+print(recv3)
+if recv3[:3] != '250':
+    print('250 resposta não recebida do servidor.')
 
-    msg = construir_mensagem(remetente, destinatario, assunto, mensagem, arquivo_anexo)
+dataCommand = 'DATA\r\n'
+clientSocket.send(dataCommand.encode())
+recv4 = clientSocket.recv(1024).decode()
+print(recv4)
+if recv4[:3] != '354':
+    print('354 resposta não recebida do servidor.')
 
-    try:
-        clientSocket = criar_socket()
-        clientSocket.send('HELO Alice\r\n'.encode())
-        clientSocket.recv(1024)
-        clientSocket = iniciar_tls(clientSocket)
-        autenticar(clientSocket, remetente, senha)
-        enviar_email(clientSocket, remetente, destinatario, msg)
-        clientSocket.send('QUIT\r\n'.encode())
-        print("E-mail enviado com sucesso!")
-    except Exception as e:
-        print(f"Erro: {e}")
-    finally:
-        clientSocket.close()
+cabecalho = (f'From: Luan <{remetente}>\r\n'
+             f'To: <{destinatario}>\r\n'
+             'Subject: Lab SMTP - Redes 2\r\n'
+             'MIME-Version: 1.0\r\n'
+             'Content-Type: multipart/mixed; boundary="fronteira"\r\n')
 
-if __name__ == "__main__":
-    main()
+parteTexto = ('\r\n--fronteira\r\n'
+              'Content-Type: text/plain; charset=utf-8\r\n')
+
+parteImagem = ('\r\n--fronteira\r\n'
+               'Content-Type: image/png\r\n'
+               'Content-Transfer-Encoding: base64\r\n'
+               f'Content-Disposition: inline; filename="{imagem.name}"\r\n'
+               '\r\n'
+               f'{imagemBase64}'
+               '--fronteira--')
+
+clientSocket.send(cabecalho.encode())
+clientSocket.send(parteTexto.encode())
+clientSocket.send(msg.encode())
+clientSocket.sendall(parteImagem.encode())
+
+clientSocket.send(endmsg.encode())
+recv5 = clientSocket.recv(1024).decode()
+print(recv5)
+if recv5[:3] != '250':
+    print('250 resposta não recebida do servidor.')
+
+quitCommand = 'QUIT\r\n'
+clientSocket.send(quitCommand.encode())
+recv6 = clientSocket.recv(1024).decode()
+print(recv6)
+if recv6[:3] != '221':
+    print('221 resposta não recebida do servidor.')
+
+clientSocket.close()
